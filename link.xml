@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<linker>
+	<assembly fullname="Nox.CCK.V8" preserve="all" />
+	<assembly fullname="Nox.V8" preserve="all" />
+	<assembly fullname="Nox.V8.Runtime" preserve="all" />
+	<assembly fullname="v8" preserve="all" />
+</linker>

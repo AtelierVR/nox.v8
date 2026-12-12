@@ -1,0 +1,35 @@
+# Normalise les fins de ligne : LF dans le dépôt, checkout natif selon l'OS
+* text=auto
+
+# Sources et config : toujours LF (évite les diffs parasites Windows/Linux/macOS)
+*.rs        text eol=lf
+*.toml      text eol=lf
+*.md        text eol=lf
+*.json      text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.sh        text eol=lf
+.gitignore  text eol=lf
+.gitattributes text eol=lf
+
+# Scripts Windows : CRLF
+*.ps1       text eol=crlf
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+
+# Cargo.lock : versionné mais masqué dans les diffs / stats de langage
+Cargo.lock  text eol=lf linguist-generated=true -diff
+
+# Binaires natifs (si tu les versionnes, en LFS de préférence)
+*.dll       binary
+*.so        binary
+*.dylib     binary
+*.a         binary
+*.lib       binary
+*.pdb       binary
+
+# Pour les stocker avec Git LFS, décommente :
+# *.dll       filter=lfs diff=lfs merge=lfs -text
+# *.so        filter=lfs diff=lfs merge=lfs -text
+# *.dylib     filter=lfs diff=lfs merge=lfs -text
+# *.a         filter=lfs diff=lfs merge=lfs -text

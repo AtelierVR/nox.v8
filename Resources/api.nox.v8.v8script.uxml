@@ -1,0 +1,12 @@
+<ui:UXML xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" noNamespaceSchemaLocation="../../../../UIElementsSchema/UIElements.xsd" editor-extension-mode="True">
+    <ui:VisualElement style="height: 50px; background-color: rgb(255, 215, 0);">
+        <ui:Label text="JS" style="flex-shrink: 1; flex-grow: 1; -unity-text-align: lower-right; color: rgb(0, 0, 0); -unity-font-style: bold; font-size: 24px; padding-top: 0; padding-right: 4px; padding-bottom: 0; padding-left: 0;" />
+    </ui:VisualElement>
+    <ui:VisualElement style="margin-top: 16px; margin-right: 8px; margin-bottom: 8px; margin-left: 8px;">
+        <uie:ObjectField label="File" type="Nox.CCK.V8.V8File, Nox.CCK.V8" name="script" />
+    </ui:VisualElement>
+    <ui:VisualElement style="margin-top: 16px; margin-right: 8px; margin-bottom: 8px; margin-left: 8px;">
+        <ui:Label text="Exports" style="unity-font-style: bold; margin-bottom: 4px;" />
+        <ui:VisualElement name="exports-container" />
+    </ui:VisualElement>
+</ui:UXML>

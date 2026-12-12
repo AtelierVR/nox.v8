@@ -1,0 +1,6 @@
+﻿{
+  "name": "nox.v8",
+  "displayName": "Nox - V8",
+  "version": "1.0.0",
+  "description": "JavaScript engine (V8) runtime integration and scripting API."
+}

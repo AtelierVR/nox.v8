@@ -1,0 +1,16 @@
+{
+    "name": "Nox.V8",
+    "rootNamespace": "",
+    "references": [
+        "Nox.CCK",
+        "Nox.Scripting"],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -1,0 +1,20 @@
+{
+    "name": "Nox.V8.Editor",
+    "rootNamespace": "",
+    "references": [
+        "Nox.CCK",
+        "Nox.V8.Runtime",
+        "Nox.CCK.V8",
+        "Nox.CCK.Jint"],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

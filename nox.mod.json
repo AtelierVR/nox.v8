@@ -1,0 +1,31 @@
+﻿{
+  "type": "mod",
+  "id": "nox.v8",
+  "provides": [
+    "fr.hactazia.v8",
+    "v8"
+  ],
+  "name": "V8",
+  "version": "1.0.0",
+  "description": "JavaScript engine (V8) runtime integration and scripting API.",
+  "license": "GPL-3.0",
+  "icon": null,
+  "contact": {
+    "email": "hactazia@gmail.com",
+    "source": "https://github.com/AtelierVR/nox.v8",
+    "website": "https://nox.hactazia.fr/",
+    "issues": "https://github.com/AtelierVR/nox.v8/issues"
+  },
+  "authors": [
+    {
+      "name": "Hactazia",
+      "email": "hactazia@gmail.com",
+      "website": "https://hactazia.fr/"
+    }
+  ],
+  "entrypoints": {
+    "main": [
+      "Nox.V8.Runtime.Main"
+    ]
+  }
+}
