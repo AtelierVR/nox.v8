@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -422,24 +423,10 @@ namespace Nox.V8.Runtime {
 		private readonly HashSet<ulong> _pendingPromises = new();
 
 		/// <summary>
-		/// Planificateur des continuations, capturé une fois : <c>TaskScheduler.FromCurrentSynchronizationContext()</c>
-		/// recrée un planificateur à chaque appel (mesuré à 8,5 Ko de GC par frame sur les promesses liées).
+		/// Résolutions de promesses en attente de la prochaine pompe : la Task C# est observée depuis le pool
+		/// (aucun appel Unity hors thread principal), seule la pompe de l'isolate envoie la résolution.
 		/// </summary>
-		private static TaskScheduler s_scheduler;
-
-		private static TaskScheduler MainScheduler {
-			get {
-				var scheduler = s_scheduler;
-				if (scheduler != null)
-					return scheduler;
-
-				scheduler = SynchronizationContext.Current != null
-					? TaskScheduler.FromCurrentSynchronizationContext()
-					: TaskScheduler.Default;
-
-				return s_scheduler = scheduler;
-			}
-		}
+		private readonly ConcurrentQueue<(ulong Id, bool Ok, object Value)> _resolutions = new();
 
 		Func<object[], object> IV8FunctionBinder.BindFunction(ulong handle) {
 			var function = new V8Function(this, handle);
@@ -456,26 +443,37 @@ namespace Nox.V8.Runtime {
 				return false;
 
 			promiseId = (ulong)Interlocked.Increment(ref s_nextPromiseId);
-			var id        = promiseId;
-			var scheduler = MainScheduler;
+			var id = promiseId;
 			lock (_pendingPromises)
 				_pendingPromises.Add(id);
 
-			task.ContinueWith(t => {
-				if (_disposed) {
-					lock (_pendingPromises)
-						_pendingPromises.Remove(id);
-					return;
-				}
-
-				if (t.IsFaulted || t.IsCanceled) {
-					var error = t.Exception?.GetBaseException() ?? (object)new Exception("task canceled");
-					Resolve(id, false, error);
-				} else {
-					Resolve(id, true, TaskResult(t));
-				}
-			}, scheduler);
+			task.ContinueWith(
+				t => {
+					if (t.IsFaulted || t.IsCanceled)
+						_resolutions.Enqueue((
+							id,
+							false,
+							t.Exception?.GetBaseException()
+								?? (object)new Exception("task canceled")
+							));
+					else
+						_resolutions.Enqueue((id, true, TaskResult(t)));
+				},
+				CancellationToken.None,
+				TaskContinuationOptions.ExecuteSynchronously,
+				TaskScheduler.Default
+			);
 			return true;
+		}
+
+		/// <summary>
+		/// Envoie les résolutions de promesses en attente. Appelé par la pompe : l'encodage de la valeur et
+		/// l'appel natif restent ainsi sur le thread principal, sans dépendre du synchroniseur Unity
+		/// (une promesse résolue par une Task C# ne se résolvait jamais pendant une attente sur l'isolate).
+		/// </summary>
+		private void FlushResolutions() {
+			while (_resolutions.TryDequeue(out var pending))
+				Resolve(pending.Id, pending.Ok, pending.Value);
 		}
 
 		private static object TaskResult(Task task) {
@@ -561,34 +559,58 @@ namespace Nox.V8.Runtime {
 
 		/// <summary>Point d'entrée unique par frame : résultats natifs (logs/résultats/état) puis appels hôte.</summary>
 		public void Tick(int maxEvents = 2000) {
+			var budget = (long)(HOST_PUMP_BUDGET_MS * Stopwatch.Frequency / 1000.0);
+			Tick(maxEvents, Stopwatch.GetTimestamp() + budget);
+		}
+
+		internal void Tick(int maxEvents, long hostDeadline) {
 			if (_disposed)
 				return;
 
 			var started = Stopwatch.GetTimestamp();
+			FlushResolutions();
 			Drain(maxEvents);
-			DrainHost();
+			DrainHost(hostDeadline);
 
 			_tickMsLast = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
 			if (_tickMsLast > _tickMsMax)
 				_tickMsMax = _tickMsLast;
 		}
 
-		private byte[] _hostBuffer = new byte[16 * 1024];
+		/// <summary>Attente par défaut d'un résultat synchrone de l'isolate, en ms.</summary>
+		public const int DEFAULT_WAIT_MS = 1000;
 
 		/// <summary>
-		/// Budget d'attente du prochain appel hôte d'une exécution en cours. Un appel hôte bloque le
-		/// thread natif : sans cette attente, un script qui en enchaîne trois attendrait trois frames.
+		/// Attend la fin d'une tâche de l'isolate en continuant à pomper l'isolate : la pompe vide aussi les
+		/// résolutions de promesses, donc un script qui attend une Task C# progresse pendant l'attente.
+		/// Une attente sèche laissait la frame bloquée jusqu'au timeout du script.
+		/// Renvoie <c>false</c> quand le délai ou le jeton coupe l'attente.
 		/// </summary>
+		public bool Wait(Task task, int timeoutMs = DEFAULT_WAIT_MS, CancellationToken token = default) {
+			var deadline = Stopwatch.GetTimestamp()
+				+ (long)(Math.Max(0, timeoutMs) * Stopwatch.Frequency / 1000.0);
+
+			while (task != null && !task.IsCompleted) {
+				if (token.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline)
+					return false;
+
+				V8Runtime.Tick();
+			}
+
+			return true;
+		}
+
+		private byte[] _hostBuffer = new byte[16 * 1024];
+
+		/// <summary>Budget d'attente du prochain appel hôte pour un tick appelé isolément.</summary>
 		private const double HOST_PUMP_BUDGET_MS = 1.5;
 
 		/// <summary>Traite les appels hôte en attente (ClrFunction) : exécute le handler puis répond.</summary>
-		private void DrainHost(int maxCalls = 512) {
+		private void DrainHost(long deadline, int maxCalls = 512) {
 			if (_disposed || !V8Native.IsBound)
 				return;
 
-			var served  = 0;
-			var started = Stopwatch.GetTimestamp();
-			var budget  = (long)(HOST_PUMP_BUDGET_MS * Stopwatch.Frequency / 1000.0);
+			var served = 0;
 
 			while (served < maxCalls) {
 				var r = V8Native.v8_isolate_poll_host(
@@ -605,21 +627,36 @@ namespace Nox.V8.Runtime {
 					continue;
 				}
 				if (r != 1) {
-					if (served == 0 || Stopwatch.GetTimestamp() - started >= budget)
+					if (served == 0
+						|| Stopwatch.GetTimestamp() >= deadline
+						|| V8Native.v8_isolate_state(Handle) != (int)V8IsolateState.Running)
 						break;
 
-					Thread.SpinWait(128);
+					Thread.SpinWait(64);
 					continue;
 				}
 
-				var response = V8Runtime.InvokeHost(callId, _hostBuffer, 0, (int)len, this) ?? Array.Empty<byte>();
-				V8Native.v8_isolate_host_respond(Handle, callId, response, (uint)response.Length);
+				RespondHost(callId, len);
 				served++;
 			}
 
 			if (served > 0) {
 				Interlocked.Add(ref _hostCalls, served);
 				_hostCallsLastTick = served;
+			}
+		}
+
+		private void RespondHost(ulong callId, uint len) {
+			if (!V8Runtime.TryInvokeHost(callId, _hostBuffer, 0, (int)len, this, out var buffer, out var responseLength)) {
+				Nox.CCK.Utils.Logger.LogWarning($"{Name}: host call {callId} answered empty (handler missing or threw), the script receives undefined", tag: nameof(V8Isolate));
+				V8Native.v8_isolate_host_respond(Handle, callId, Array.Empty<byte>(), 0);
+				return;
+			}
+
+			try {
+				V8Native.v8_isolate_host_respond(Handle, callId, buffer, (uint)responseLength);
+			} finally {
+				ArrayPool<byte>.Shared.Return(buffer);
 			}
 		}
 
