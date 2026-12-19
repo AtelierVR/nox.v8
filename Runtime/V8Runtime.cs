@@ -1,9 +1,12 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using Nox.CCK.Utils;
 using UnityEngine;
+using Logger = Nox.CCK.Utils.Logger;
+
 #if UNITY_EDITOR
 using UnityEditor;
 #endif
@@ -159,17 +162,51 @@ namespace Nox.V8.Runtime {
 
 		/// <summary>Idem en décodant une tranche du buffer de réception (aucune copie de la charge).</summary>
 		internal static byte[] InvokeHost(ulong hostId, byte[] payload, int offset, int length, IV8Promise binder = null) {
-			if (!HostHandlers.TryGetValue(hostId, out var handler))
+			if (!TryInvokeHost(hostId, payload, offset, length, binder, out var buffer, out var responseLength))
 				return Array.Empty<byte>();
 
+			try {
+				return buffer.AsSpan(0, responseLength).ToArray();
+			} finally {
+				ArrayPool<byte>.Shared.Return(buffer);
+			}
+		}
+
+		/// <summary>
+		/// Exécute un handler d'appel hôte et rend la réponse dans un buffer loué au <see cref="ArrayPool{T}"/> :
+		/// l'encodage écrit la valeur directement, sans arbre <see cref="V8Value"/> intermédiaire ni tableau à
+		/// rendre. L'appelant rend <paramref name="buffer"/> au pool ; <c>false</c> = réponse vide.
+		/// </summary>
+		internal static bool TryInvokeHost(
+			ulong hostId,
+			byte[] payload,
+			int offset,
+			int length,
+			IV8Promise binder,
+			out byte[] buffer,
+			out int responseLength
+		) {
+			buffer         = null;
+			responseLength = 0;
+			if (!HostHandlers.TryGetValue(hostId, out var handler)) {
+				Logger.LogWarning(
+					$"host call {hostId} has no handler registered",
+					tag: nameof(V8Runtime)
+				);
+				return false;
+			}
+
 			var decoded = V8Codec.Decode(payload, offset, length);
-			var args = decoded.Kind == V8ValueKind.Array ? Arguments(decoded) : new[] { decoded };
+			var args    = decoded.Kind == V8ValueKind.Array
+				? Arguments(decoded)
+				: new[] { decoded };
 			try {
 				var result = handler(args);
-				return V8Codec.Encode(result is V8Value value ? value : V8Value.From(result, binder));
+				V8Codec.Encode(result, binder, out buffer, out responseLength);
+				return true;
 			} catch (Exception e) {
 				Debug.LogException(e);
-				return Array.Empty<byte>();
+				return false;
 			}
 		}
 
@@ -250,13 +287,19 @@ namespace Nox.V8.Runtime {
 
 		public static IReadOnlyList<V8Isolate> Isolates => Live;
 
+		/// <summary>Budget total d'attente des appels hôte par frame, tous isolates confondus.</summary>
+		private const double HOST_PUMP_BUDGET_MS = 0.5;
+
 		/// <summary>Relève les événements de tous les isolates. Appelé chaque frame.</summary>
 		public static void Tick() {
 			if (!V8Native.IsBound)
 				return;
+
+			var deadline = System.Diagnostics.Stopwatch.GetTimestamp()
+				+ (long)(HOST_PUMP_BUDGET_MS * System.Diagnostics.Stopwatch.Frequency / 1000.0);
 			for (var i = Live.Count - 1; i >= 0; i--)
 				if (i < Live.Count)
-					Live[i].Tick();
+					Live[i].Tick(2000, deadline);
 
 			for (var i = Zombies.Count - 1; i >= 0; i--)
 				if (V8Native.v8_isolate_release(Zombies[i]) != 0)
