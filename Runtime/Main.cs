@@ -8,7 +8,7 @@ using System.IO;
 
 namespace Nox.V8.Runtime {
 	public class Main : IMainModInitializer, IV8API {
-		private IModCoreAPI _coreAPI;
+		static internal IModCoreAPI CoreAPI;
 
 		public string GetModulesPath() {
 			var folder = Path.Combine(Constants.ConfigPath, "v8_modules");
@@ -18,7 +18,7 @@ namespace Nox.V8.Runtime {
 		}
 
 		public void OnInitialize(IModCoreAPI api) {
-			_coreAPI = api;
+			CoreAPI = api;
 
 			try {
 				V8Native.Bind(api.LibAPI);
@@ -30,15 +30,15 @@ namespace Nox.V8.Runtime {
 
 		public void OnDispose() {
 			Cleanup();
-			_coreAPI = null;
+			CoreAPI = null;
 		}
 
 		private void Cleanup() {
 			try {
 				V8Runtime.DisposeAll(2000);
-				V8Native.UnBind(_coreAPI.LibAPI);
+				V8Native.UnBind(CoreAPI.LibAPI);
 			} catch {
-				_coreAPI?.LoggerAPI.LogError($"Error while unloading v8 library");
+				CoreAPI?.LoggerAPI.LogError($"Error while unloading v8 library");
 			}
 		}
 

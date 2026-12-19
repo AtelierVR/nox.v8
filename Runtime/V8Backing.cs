@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -30,12 +31,12 @@ namespace Nox.V8.Runtime {
 				: Array.Empty<string>();
 
 		public object GetProperty(string propertyName) {
-			if (Isolate == null)
+			if (Main.CoreAPI.Lifetime.IsCancellationRequested || Isolate == null)
 				return null;
 			try {
 				var task = Isolate.EvalAsync($"JSON.stringify(globalThis.{propertyName} ?? null)");
-				while (!task.IsCompleted)
-					Isolate.Tick();
+				if (!Isolate.Wait(task))
+					return null;
 				var result = task.Result;
 				return result.Ok ? ParseResult(result.Value) : null;
 			} catch (Exception e) {
@@ -51,6 +52,9 @@ namespace Nox.V8.Runtime {
 		}
 
 		public void Prepare() {
+			if (Main.CoreAPI.Lifetime.IsCancellationRequested)
+				return;
+
 			script ??= GetComponent<V8Script>();
 
 			NoxLogger.Log("Prepare");
@@ -86,8 +90,8 @@ namespace Nox.V8.Runtime {
 				Isolate.AddModule("__main__", source);
 
 				var evalTask = Isolate.RunModuleAsync("__main__", source);
-				while (!evalTask.IsCompleted)
-					Isolate.Tick();
+				if (!Isolate.Wait(evalTask, 5000))
+					throw new TimeoutException("the module did not finish in time");
 
 				var evalResult = evalTask.Result;
 				if (!evalResult.Ok) {
@@ -254,15 +258,16 @@ namespace Nox.V8.Runtime {
 			if (Isolate != null)
 				Isolate.OnEvent.RemoveListener(HandleJsEvent);
 
-			if (Isolate == null)
-				return;
-			try {
-				Invoke("onDestroy");
-			} catch (Exception e) {
-				NoxLogger.LogError($"Error executing onDestroy function: {e.Message}", this);
+			if (Isolate != null && !Main.CoreAPI.Lifetime.IsCancellationRequested) {
+				try {
+					Invoke("onDestroy");
+				} catch (Exception e) {
+					NoxLogger.LogError($"Error executing onDestroy function: {e.Message}", this);
+				}
 			}
 
-			Isolate.Dispose();
+			if (Isolate != null)
+				Isolate.Dispose();
 			Isolate = null;
 		}
 
@@ -273,8 +278,8 @@ namespace Nox.V8.Runtime {
 			var exists = false;
 			try {
 				var task = Isolate.EvalAsync($"typeof globalThis.__v8probe_{method} === 'function'");
-				while (!task.IsCompleted)
-					Isolate.Tick();
+				if (!Isolate.Wait(task))
+					return false;
 				var probe = task.Result;
 				exists = probe.Ok && probe.Value == "true";
 			} catch {
@@ -291,19 +296,30 @@ namespace Nox.V8.Runtime {
 		}
 
 		public void Invoke(string methodName, params object[] args) {
+			var token = Main.CoreAPI.Lifetime;
+			if (token.IsCancellationRequested)
+				return;
+
 			if (Isolate == null)
 				Prepare();
-			if (Isolate == null)
+			if (token.IsCancellationRequested || Isolate == null)
 				return;
+
 			try {
 				if (!HasMethod(methodName))
 					return;
 				var task = Isolate.CallAsync($"__main__::{methodName}", ToArgs(args ?? NoArgs));
 				_ = task.ContinueWith(t => {
+					if (token.IsCancellationRequested)
+						return;
+
 					if (t.IsCompletedSuccessfully && !t.Result.Ok)
 						NoxLogger.LogError($"Error executing {methodName} function: {t.Result.Error}", this);
 				}, TaskScheduler.FromCurrentSynchronizationContext());
 			} catch (Exception e) {
+				if (token.IsCancellationRequested)
+					return;
+
 				NoxLogger.LogError($"Error executing {methodName} function: {e.Message}", this);
 			}
 		}
@@ -317,8 +333,8 @@ namespace Nox.V8.Runtime {
 				if (!HasMethod(functionName))
 					return null;
 				var task = Isolate.CallAsync($"__main__::{functionName}", ToArgs(args ?? NoArgs));
-				while (!task.IsCompleted)
-					Isolate.Tick();
+				if (!Isolate.Wait(task))
+					return null;
 				var result = task.Result;
 				if (!result.Ok) {
 					NoxLogger.LogError($"Error executing {functionName} function: {result.Error}", this);
@@ -340,8 +356,8 @@ namespace Nox.V8.Runtime {
 				if (!HasMethod(functionName))
 					return default;
 				var task = Isolate.CallAsync($"__main__::{functionName}", ToArgs(args ?? NoArgs));
-				while (!task.IsCompleted)
-					Isolate.Tick();
+				if (!Isolate.Wait(task))
+					return default;
 				var result = task.Result;
 				if (!result.Ok) {
 					NoxLogger.LogError($"Error executing {functionName} function: {result.Error}", this);
