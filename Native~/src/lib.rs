@@ -173,6 +173,7 @@ pub extern "C" fn v8_isolate_dispose(id: u64, wait_ms: u32) -> i32 {
         drop(done);
         if finished {
             lock(registry()).remove(&id);
+            adapt::clear_instance_cache(id);
         }
         finished as i32
     })
@@ -185,6 +186,7 @@ pub extern "C" fn v8_isolate_release(id: u64) -> i32 {
         let Some(s) = get(id) else { return -1 };
         if *lock(&s.done) {
             lock(registry()).remove(&id);
+            adapt::clear_instance_cache(id);
             1
         } else {
             0

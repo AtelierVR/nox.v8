@@ -412,6 +412,9 @@ struct HostCall {
 static HOST_CALLS: once_cell::sync::Lazy<std::sync::Mutex<HashMap<u64, Arc<HostCall>>>> =
     once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
+static READY_HOST_CALLS: once_cell::sync::Lazy<std::sync::Mutex<HashMap<u64, std::collections::VecDeque<u64>>>> =
+    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
 static NEXT_HOST_CALL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Alloue un nouvel ID de callback hôte.
@@ -507,6 +510,12 @@ fn wait_for_host(id: u64, payload: &[u8]) -> Vec<u8> {
     }
     call.done.store(false, Ordering::SeqCst);
     call.ready.store(true, Ordering::SeqCst);
+    READY_HOST_CALLS
+        .lock()
+        .unwrap()
+        .entry(call.owner)
+        .or_default()
+        .push_back(id);
     call.request_cv.notify_all();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -534,21 +543,22 @@ fn wait_for_host(id: u64, payload: &[u8]) -> Vec<u8> {
 
 /// Prend le prochain appel hôte en attente (côté C#). Renvoie `(id, payload binaire)`.
 ///
-/// Seuls les slots marqués `ready` par `wait_for_host` sont pris : un slot enregistré
-/// (`host_function`) mais jamais invoqué reste vide et ne doit jamais bloquer l'appelant.
-/// Les slots d'un autre isolate sont ignorés : deux isolates peuvent tourner en même temps.
+/// Seuls les appels marqués prêts par `wait_for_host` sont dans la file de l'isolate : un slot
+/// enregistré (`host_function`) mais jamais invoqué reste vide et ne doit jamais bloquer l'appelant.
 pub fn take_pending_host_call(owner: u64) -> Option<(u64, Vec<u8>)> {
-    let map = HOST_CALLS.lock().unwrap();
-    for (id, call) in map.iter() {
-        if call.owner != owner {
-            continue;
+    let id = {
+        let mut ready = READY_HOST_CALLS.lock().unwrap();
+        let queue = ready.get_mut(&owner)?;
+        let id = queue.pop_front()?;
+        if queue.is_empty() {
+            ready.remove(&owner);
         }
-        if call.ready.swap(false, Ordering::SeqCst) {
-            let args = call.args.lock().unwrap().clone();
-            return Some((*id, args));
-        }
-    }
-    None
+        id
+    };
+    let call = HOST_CALLS.lock().unwrap().get(&id).cloned()?;
+    call.ready.store(false, Ordering::SeqCst);
+    let args = call.args.lock().unwrap().clone();
+    Some((id, args))
 }
 
 /// Dépose la réponse d'un appel hôte (côté C#).
@@ -802,4 +812,6 @@ pub fn store_facade(instance_id: u64, isolate_id: u64, handle: rv8::Global<rv8::
 
 pub fn clear_instance_cache(isolate_id: u64) {
     FACADES.lock().unwrap().retain(|&(_, i), _| i != isolate_id);
+    HOST_CALLS.lock().unwrap().retain(|_, call| call.owner != isolate_id);
+    READY_HOST_CALLS.lock().unwrap().remove(&isolate_id);
 }
