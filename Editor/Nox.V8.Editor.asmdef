@@ -4,8 +4,8 @@
     "references": [
         "Nox.CCK",
         "Nox.V8.Runtime",
-        "Nox.CCK.V8",
-        "Nox.CCK.Jint"],
+        "Nox.CCK.V8"
+    ],
     "includePlatforms": [
         "Editor"
     ],
